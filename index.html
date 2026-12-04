@@ -1,0 +1,1135 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<title>Tower Defense</title>
+		<style>
+html, body, #canvas {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+body {
+	color: white;
+	background-color: black;
+	overflow: hidden;
+	touch-action: none;
+}
+
+#canvas {
+	display: block;
+}
+
+#canvas:focus {
+	outline: none;
+}
+
+#status, #status-splash, #status-progress {
+	position: absolute;
+	left: 0;
+	right: 0;
+}
+
+#status, #status-splash {
+	top: 0;
+	bottom: 0;
+}
+
+#status {
+	background-color: #181218;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	visibility: hidden;
+}
+
+#status-splash {
+	max-height: 100%;
+	max-width: 100%;
+	margin: auto;
+}
+
+#status-splash.show-image--false {
+	display: none;
+}
+
+#status-splash.fullsize--true {
+	height: 100%;
+	width: 100%;
+	object-fit: contain;
+}
+
+#status-splash.use-filter--false {
+	image-rendering: pixelated;
+}
+
+#status-progress, #status-notice {
+	display: none;
+}
+
+#status-progress {
+	bottom: 10%;
+	width: 50%;
+	margin: 0 auto;
+}
+
+#status-notice {
+	background-color: #5b3943;
+	border-radius: 0.5rem;
+	border: 1px solid #9b3943;
+	color: #e0e0e0;
+	font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
+	line-height: 1.3;
+	margin: 0 2rem;
+	overflow: hidden;
+	padding: 1rem;
+	text-align: center;
+	z-index: 1;
+}
+		</style>
+		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+<meta name='theme-color' content='#181218'>
+<style>
+html, body { background-color: #181218; overflow: hidden; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+#canvas { position: fixed; top: 0; left: 0; transform-origin: 0 0; }
+/* Широкая заставка занимает весь экран с обрезкой краёв — так же её рисует сама игра (hud.gd,
+   KEEP_ASPECT_COVERED). Иначе на экранах не 20:9 (компьютер, планшет) у картины тёмные полосы
+   сверху и снизу, а при запуске игры она скачком увеличивается. */
+#status #status-splash { object-fit: cover; }
+/* Вертикальный экран (Telegram, MAX, VK, телефон): пока игра грузится, вместо широкой заставки
+   с полосами сверху и снизу — вертикальная обложка на языке игры (tools/paint_cover_portrait.py,
+   рядом с игрой её кладёт tools/deploy_web.sh). Потом игра рисуется боком, как и раньше. */
+/* Экран запуска игры (#td-boot, см. скрипт ниже): тот же, что экран загрузки, держится поверх холста, пока
+   игра строит карту и готовит видеокарту. Лежит под экраном загрузки движка и виден, когда тот убран. */
+#td-boot { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 2;
+	background: #181218 url('index.splash.webp') center / cover no-repeat; transition: opacity 0.35s; }
+#td-boot .td-lbl { position: absolute; left: 0; right: 0; bottom: calc(10% + 30px); text-align: center; color: #ffe9b8;
+	font: 600 18px sans-serif; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9); }
+#td-boot .td-lbl::after { content: ''; display: block; width: 26px; height: 26px; margin: 10px auto 0;
+	border: 3px solid rgba(255, 233, 184, 0.25); border-top-color: #f2c35a; border-radius: 50%;
+	animation: td-spin 0.9s linear infinite; }
+#td-boot .td-bar { position: absolute; left: 50%; bottom: 10%; width: min(60%, 420px); height: 8px; transform: translateX(-50%);
+	background: rgba(10, 6, 10, 0.7); border: 1px solid #c9a24a; border-radius: 6px; overflow: hidden; }
+#td-boot .td-bar i { display: block; height: 100%; width: 0; background: #f2c35a; transition: width 0.3s; }
+#status { z-index: 3; }   /* экран загрузки движка — над экраном запуска игры, пока он есть */
+@media (orientation: portrait) {
+	#td-boot { background-image: url('index.cover-ru.webp'); }
+	html[lang='en'] #td-boot { background-image: url('index.cover-en.webp'); }
+	#status { background: #181218 url('index.cover-ru.webp') center / cover no-repeat; }
+	html[lang='en'] #status { background-image: url('index.cover-en.webp'); }
+	#status-splash { visibility: hidden; }
+}
+</style>
+<script>
+(function () {
+	// Язык. В мессенджере берём язык, который площадка сообщила об игроке: VK передаёт его
+	// в адресе (vk_language), Telegram и MAX — в данных запуска (user.language_code). Игра читает
+	// window.__platformLang (Lang.system_default) вместо языка браузера; язык, выбранный игроком
+	// в настройках, по-прежнему главнее. Нет данных площадки — язык браузера, как раньше.
+	// Правило то же, что в игре: русский для ru, иначе английский. Данные никуда не отправляются.
+	var platformLang = (function () {
+		var pick = function (code) { code = String(code || '').toLowerCase(); return code ? (code.indexOf('ru') === 0 ? 'ru' : 'en') : ''; };
+		var userLang = function (data) {
+			var tries = [data];
+			try { tries.push(decodeURIComponent(data)); } catch (e) {}
+			for (var i = 0; i < tries.length; i++) {
+				try {
+					var u = JSON.parse(new URLSearchParams(tries[i]).get('user') || 'null');
+					if (u && u.language_code) { return u.language_code; }
+				} catch (e) {}
+			}
+			return '';
+		};
+		try {
+			var vk = new URLSearchParams(location.search).get('vk_language');
+			if (vk) { return pick(vk); }
+			var h = new URLSearchParams((location.hash || '').replace(/^#/, ''));
+			var data = h.get('tgWebAppData') || h.get('WebAppData');
+			if (!data) {
+				// после перезагрузки внутри Telegram хеша может не быть: данные запуска лежат там,
+				// куда их сохранил скрипт Telegram
+				try { data = (JSON.parse(sessionStorage.getItem('__telegram__initParams') || 'null') || {}).tgWebAppData; } catch (e) {}
+			}
+			return data ? pick(userLang(data)) : '';
+		} catch (e) { return ''; }
+	})();
+	window.__platformLang = platformLang;
+	var ru = platformLang ? platformLang === 'ru' : (navigator.language || '').toLowerCase().indexOf('ru') === 0;
+	document.documentElement.lang = ru ? 'ru' : 'en';
+	document.title = ru ? 'Оборона Крепости' : 'Fortress Defense';
+	// Поворот. Игра горизонтальная. Пока грузится — вертикальная обложка (экран загрузки). Как только игра
+	// запустилась (движок убрал экран загрузки), раскладка выбирается ОДИН раз (владелец 03.12.2026: «после
+	// вертикальной заставки сразу игра переворачивалась принудительно горизонтально и далее не влияла от
+	// положения телефона»): телефон держат вертикально — игра рисуется боком (игрок поворачивает телефон),
+	// горизонтально — как есть. Поворот окна закрепляется там, где площадка умеет: Telegram (lockOrientation,
+	// с версии 8.0), MAX (lockOrientation('landscape')), браузер Android (в полноэкранном режиме, по касанию).
+	// Дальше датчик положения телефона игру не трогает. Раньше раскладка пересчитывалась на каждый поворот и на
+	// каждый промежуточный размер окна во время поворота — игра дёргалась и мигала. Если система всё же
+	// повернула окно (площадка без закрепления), раскладка меняется одним шагом, когда окно 0,4 с не меняется.
+	// Планшет боком не рисуется: в вертикальном положении игра — горизонтальная полоса во всю ширину, в
+	// горизонтальном — во весь экран; его поворот не закрепляем.
+	// Размер холста задаём сами (canvas_resize_policy=0), касания пересчитываем в координаты повёрнутого
+	// холста — движок о повороте не знает.
+	var rot = false, vw = 0, locked = false, settleTimer = 0, wantTgLock = false;
+	var touchDevice = function () {
+		return (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || navigator.maxTouchPoints > 0;
+	};
+	var tablet = function () {
+		var sc = window.screen || {};
+		return Math.min(sc.width || 0, sc.height || 0) >= 600;
+	};
+	var devicePortrait = function () {
+		var o = window.screen && window.screen.orientation;
+		if (o && o.type) { return o.type.indexOf('portrait') === 0; }
+		if (typeof window.orientation === 'number') { return window.orientation % 180 === 0; }
+		return true;
+	};
+	// боком — только телефон, у которого окно выше, чем шире
+	var wantRot = function (w, h) { return h > w && touchDevice() && !tablet(); };
+	var layout = function () {
+		var c = document.getElementById('canvas');
+		if (!c) { return; }
+		var w = window.innerWidth, h = window.innerHeight;
+		if (!locked) { rot = wantRot(w, h) && devicePortrait(); }
+		// планшет вертикально: игра — горизонтальная полоса 16:9 во всю ширину посередине экрана
+		var band = !rot && touchDevice() && tablet() && h > w;
+		var cw = rot ? h : w, ch = rot ? w : h, top = 0;
+		if (band) { ch = Math.min(h, Math.round(w * 9 / 16)); top = Math.round((h - ch) / 2); }
+		var dpr = window.devicePixelRatio || 1;
+		c.style.width = cw + 'px';
+		c.style.height = ch + 'px';
+		c.style.left = rot ? w + 'px' : '0px';
+		c.style.top = top + 'px';
+		c.style.transform = rot ? 'rotate(90deg)' : 'none';
+		var pw = Math.floor(cw * dpr), ph = Math.floor(ch * dpr);
+		if (c.width !== pw) { c.width = pw; }
+		if (c.height !== ph) { c.height = ph; }
+		vw = w;
+		window.__rotated = rot;
+	};
+	// после закрепления: окно перестало меняться 0,4 с — если система его всё-таки повернула, раскладка
+	// меняется один раз; та же ориентация окна — только подгоняется размер
+	var settle = function () {
+		clearTimeout(settleTimer);
+		settleTimer = setTimeout(function () {
+			rot = wantRot(window.innerWidth, window.innerHeight);
+			layout();
+			var c = document.getElementById('canvas');
+			if (c) { c.style.visibility = ''; }
+			tgLock();
+		}, 400);
+	};
+	var onResize = function () {
+		if (!locked) { layout(); return; }
+		var c = document.getElementById('canvas');
+		if (wantRot(window.innerWidth, window.innerHeight) === rot) {
+			if (c) { c.style.visibility = ''; }
+			layout();
+		} else if (c) {
+			c.style.visibility = 'hidden';   // окно поворачивается: пока не переложим, вместо перекошенной игры — фон
+		}
+		settle();
+	};
+	// Telegram закрепляет ТЕКУЩЕЕ положение окна. Окно вертикальное (игра нарисована боком) — не закрепляем:
+	// с закреплённым вертикальным окном игра стояла бы ровно, только если повернуть телефон против часовой,
+	// а по часовой была бы вверх ногами всю игру. Ждём, пока игрок повернёт телефон в удобную ему сторону и
+	// система повернёт окно (settle), и закрепляем уже горизонтальное. Поворот у телефона выключен — окно
+	// не повернётся, игра так и останется боком, как было и раньше.
+	var tgLock = function () {
+		var tg = window.Telegram && window.Telegram.WebApp;
+		if (!wantTgLock || rot || !tg || !tg.isVersionAtLeast || !tg.isVersionAtLeast('8.0') || !tg.lockOrientation) { return; }
+		wantTgLock = false;
+		try { tg.lockOrientation(); } catch (e) {}
+	};
+	// игра запустилась: раскладка — один раз, поворот окна закрепляем (телефон)
+	var lockLayout = function () {
+		if (locked) { return; }
+		locked = true;
+		rot = wantRot(window.innerWidth, window.innerHeight);
+		layout();
+		window.__layoutLocked = true;
+		if (!touchDevice() || tablet()) { return; }
+		if (inTg) { wantTgLock = true; tgLock(); }
+		if (inMax && window.WebApp && window.WebApp.lockOrientation) {
+			try { var p = window.WebApp.lockOrientation('landscape'); if (p && p.catch) { p.catch(function () {}); } } catch (e) {}
+		}
+	};
+	var watchTicks = 0;
+	var watchStart = setInterval(function () {
+		watchTicks++;
+		if (document.readyState !== 'loading' && !document.getElementById('status')) {
+			clearInterval(watchStart);
+			lockLayout();
+			if (window.__tdBootArm) { window.__tdBootArm(); }
+		} else if (watchTicks > 4000) {
+			clearInterval(watchStart);   // 10 минут без запуска — движок не стартовал (ошибка на экране загрузки)
+		}
+	}, 150);
+	// точка экрана -> точка холста: холст стоит в (vw, 0) и повёрнут на 90° по часовой
+	var map = function (x, y) { return rot ? [y, vw - x] : [x, y]; };
+	var wrapTouch = function (fn) {
+		return function (e) {
+			if (!rot) { return fn.call(this, e); }
+			var list = [];
+			for (var i = 0; i < e.changedTouches.length; i++) {
+				var t = e.changedTouches[i], p = map(t.clientX, t.clientY);
+				list.push({ identifier: t.identifier, clientX: p[0], clientY: p[1] });
+			}
+			return fn.call(this, { type: e.type, target: e.target, changedTouches: list, cancelable: e.cancelable,
+				preventDefault: function () { e.preventDefault(); }, stopPropagation: function () { e.stopPropagation(); } });
+		};
+	};
+	var wrapPointer = function (fn) {
+		return function (e) {
+			if (!rot) { return fn.call(this, e); }
+			var p = map(e.clientX, e.clientY);
+			return fn.call(this, new Proxy(e, { get: function (t, k) {
+				if (k === 'clientX') { return p[0]; }
+				if (k === 'clientY') { return p[1]; }
+				if (k === 'movementX') { return t.movementY || 0; }
+				if (k === 'movementY') { return -(t.movementX || 0); }
+				var v = t[k];
+				return typeof v === 'function' ? v.bind(t) : v;
+			} }));
+		};
+	};
+	var TOUCH = { touchstart: 1, touchmove: 1, touchend: 1, touchcancel: 1 };
+	var POINTER = { mousedown: 1, mouseup: 1, pointermove: 1 };
+	var patch = function (obj, pick) {
+		var add = obj.addEventListener, remove = obj.removeEventListener, made = new WeakMap();
+		obj.addEventListener = function (type, fn, opt) {
+			var wrap = typeof fn === 'function' ? pick(this, type) : null;
+			if (wrap) {
+				var g = made.get(fn);
+				if (!g) { g = wrap(fn); made.set(fn, g); }
+				fn = g;
+			}
+			return add.call(this, type, fn, opt);
+		};
+		obj.removeEventListener = function (type, fn, opt) {
+			var g = typeof fn === 'function' && pick(this, type) ? made.get(fn) : null;
+			return remove.call(this, type, g || fn, opt);
+		};
+	};
+	patch(HTMLCanvasElement.prototype, function (el, type) {
+		if (el.id !== 'canvas') { return null; }
+		return TOUCH[type] ? wrapTouch : (POINTER[type] ? wrapPointer : null);
+	});
+	patch(window, function (w, type) { return POINTER[type] ? wrapPointer : null; });
+	var rectOf = Element.prototype.getBoundingClientRect;
+	HTMLCanvasElement.prototype.getBoundingClientRect = function () {
+		if (rot && this.id === 'canvas') {
+			var w = parseFloat(this.style.width), h = parseFloat(this.style.height);
+			return { x: 0, y: 0, left: 0, top: 0, right: w, bottom: h, width: w, height: h };
+		}
+		return rectOf.call(this);
+	};
+	var later = function () { if (!locked) { layout(); setTimeout(layout, 250); setTimeout(layout, 800); } };
+	window.addEventListener('resize', onResize);
+	window.addEventListener('orientationchange', later);
+	if (window.screen && window.screen.orientation && window.screen.orientation.addEventListener) {
+		window.screen.orientation.addEventListener('change', later);
+	}
+	document.addEventListener('DOMContentLoaded', layout);
+	var inMax = false;
+	// Где запущена игра. Telegram кладёт данные запуска в хеш адреса (#tgWebAppData=…), MAX — тоже
+	// в хеш (#WebAppData=…; это часть телеграмного ключа, поэтому Telegram проверяем первым),
+	// VK передаёт параметры vk_… в адресе страницы. Мост каждой площадки грузим только там.
+	var launchHash = location.hash || '', launchQuery = location.search || '';
+	// после перезагрузки внутри Telegram хеша может не быть: тогда узнаём по мосту приложения
+	// Telegram или по данным запуска, которые скрипт Telegram сохранил в sessionStorage
+	var tgSession = function () { try { return (sessionStorage.getItem('__telegram__initParams') || '').indexOf('tgWebAppData') >= 0; } catch (e) { return false; } };
+	var inTg = launchHash.indexOf('tgWebAppData=') >= 0 || launchHash.indexOf('tgWebAppPlatform=') >= 0 || !!window.TelegramWebviewProxy || tgSession();
+	var inVk = !inTg && (launchQuery.indexOf('vk_app_id=') >= 0 || launchQuery.indexOf('vk_platform=') >= 0);
+	var launchedInMax = !inTg && !inVk && (launchHash.indexOf('WebAppData=') >= 0 || !!window.WebViewHandler);
+	var safe = function (f) { try { var p = f(); if (p && p.catch) { p.catch(function () {}); } } catch (e) {} };
+	var load = function (src, done, fail) {
+		var s = document.createElement('script');
+		s.src = src; s.async = true; s.onload = done; s.onerror = fail;
+		(document.head || document.documentElement).appendChild(s);
+	};
+	// Сохранение игры (SaveData). Движок держит его в IndexedDB, но в мессенджере оно может
+	// не пережить закрытие мини-приложения. Поэтому копия лежит ещё в localStorage и в
+	// хранилище площадки: MAX — DeviceStorage на телефоне, Telegram — CloudStorage, VK —
+	// хранилище VK (VKWebAppStorage). Игра при запуске берёт копию с самым большим номером
+	// записи и ждёт ответа площадки, пока maxDone не станет true. Поля max/maxDone читает
+	// save_data.gd; имя осталось от MAX, теперь это копия любой площадки.
+	var SAVE_KEY = 'fortress_defense_save';
+	var remoteSet = null;   // запись копии на площадке; появляется, когда площадка ответила
+	window.__save = {
+		max: null,
+		maxDone: !(launchedInMax || inTg || inVk),
+		read: false, readRev: 0,
+		// игра читает копии один раз при запуске (save_data.gd: load_data) — запоминаем, с каким номером
+		local: function () {
+			var t = null;
+			try { t = localStorage.getItem(SAVE_KEY); } catch (e) {}
+			this.read = true;
+			this.readRev = Math.max(this.rev(t), this.rev(this.max));
+			return t;
+		},
+		rev: function (text) { try { return (JSON.parse(text || 'null') || {}).rev || 0; } catch (e) { return 0; } },
+		put: function (text) {
+			try { localStorage.setItem(SAVE_KEY, text); } catch (e) {}
+			// копию на площадке с большим номером не затираем: так бывает, если площадка ответила
+			// позже, чем игра стартовала, и она начала с чистого листа (при следующем запуске
+			// игра возьмёт копию площадки)
+			if (remoteSet && this.rev(text) >= this.rev(this.max)) {
+				var sent = false;
+				try { var p = remoteSet(text); sent = p !== false; if (p && p.catch) { p.catch(function () {}); } } catch (e) {}
+				if (sent) { this.max = text; }
+			}
+			return true;
+		}
+	};
+	// площадка ответила: value — её копия сохранения (или пусто), set — как писать туда дальше
+	// (null — не писать: например, площадка вернула ошибку и мы не знаем, что там лежит).
+	// Если ответ пришёл, когда игра уже стартовала без него, а в копии площадки прогресс больше,
+	// в эту сессию площадку не трогаем: иначе свежая игра со временем затрёт её (например, облако
+	// Telegram с прогрессом с телефона). При следующем запуске игра возьмёт копию площадки.
+	var remoteReady = function (value, set) {
+		var s = window.__save;
+		if (s.maxDone && remoteSet) { return; }
+		var v = typeof value === 'string' && value ? value : null;
+		if (s.read && s.rev(v) > s.readRev) { set = null; }
+		s.max = v;
+		remoteSet = set || null;
+		s.maxDone = true;
+	};
+	var timedOut = function (err) { try { return JSON.stringify(err).indexOf('timeout') >= 0; } catch (e) { return false; } };
+	// мост MAX: готовность, горизонтальная ориентация, без закрытия свайпом вниз, копия сохранения
+	window.__maxBridge = function () {
+		var w = window.WebApp;
+		if (inMax || inTg || inVk) { return; }
+		if (!w || !w.initData) { remoteReady(null, null); return; }
+		inMax = true;
+		safe(function () { return w.ready(); });
+		safe(function () { return w.lockOrientation('landscape'); });
+		safe(function () { return w.disableVerticalSwipes(); });
+		var set = w.DeviceStorage ? function (text) { return w.DeviceStorage.setItem(SAVE_KEY, text); } : null;
+		try {
+			w.DeviceStorage.getItem(SAVE_KEY).then(function (r) {
+				remoteReady(r && typeof r.value === 'string' ? r.value : null, set);
+			}, function (err) { remoteReady(null, timedOut(err) ? null : set); });
+		} catch (e) { remoteReady(null, set); }
+	};
+	// мост Telegram: готовность, во всю высоту, без закрытия свайпом вниз, цвет шапки,
+	// копия сохранения в CloudStorage (до 4096 символов на запись — нашему сохранению хватает)
+	var tgPost = function (type) {
+		// запасной путь, если скрипт telegram.org не загрузился: те же сообщения, что шлёт он сам
+		try {
+			if (window.TelegramWebviewProxy) { window.TelegramWebviewProxy.postEvent(type, JSON.stringify('')); }
+			else if (window.parent && window.parent !== window) { window.parent.postMessage(JSON.stringify({ eventType: type, eventData: '' }), '*'); }
+		} catch (e) {}
+	};
+	var tgSignalled = false;
+	var tgSignal = function () {
+		if (tgSignalled) { return; }
+		tgSignalled = true;
+		tgPost('web_app_ready');
+		tgPost('web_app_expand');
+	};
+	var startTg = function () {
+		var tg = window.Telegram && window.Telegram.WebApp;
+		if (!tg || !tg.isVersionAtLeast) { tgSignal(); remoteReady(null, null); return; }
+		tgSignalled = true;
+		safe(function () { return tg.ready(); });
+		safe(function () { return tg.expand(); });
+		if (tg.isVersionAtLeast('6.9')) {
+			safe(function () { return tg.setHeaderColor('#181218'); });
+			safe(function () { return tg.setBackgroundColor('#181218'); });
+		}
+		if (tg.isVersionAtLeast('7.7')) { safe(function () { return tg.disableVerticalSwipes(); }); }
+		tgLock();   // игра уже запустилась раньше скрипта Telegram — закрепляем поворот сейчас
+		if (!tg.isVersionAtLeast('6.9') || !tg.CloudStorage) { remoteReady(null, null); return; }
+		var set = function (text) {
+			if (text.length > 4096) { return false; }
+			tg.CloudStorage.setItem(SAVE_KEY, text, function () {});
+		};
+		try {
+			tg.CloudStorage.getItem(SAVE_KEY, function (err, value) { remoteReady(err ? null : value, err ? null : set); });
+		} catch (e) { remoteReady(null, null); }
+	};
+	// мост VK: сигнал запуска VKWebAppInit (без него VK игру не покажет) и копия сохранения
+	// в хранилище VK (до 4096 байт на запись)
+	var vkInitSent = false;
+	var vkInitRaw = function () {
+		// запасной путь, если мост VK не загрузился (или грузится слишком долго): сигнал запуска напрямую
+		if (vkInitSent) { return; }
+		vkInitSent = true;
+		try {
+			if (window.AndroidBridge && window.AndroidBridge.VKWebAppInit) { window.AndroidBridge.VKWebAppInit('{}'); }
+			else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.VKWebAppInit) { window.webkit.messageHandlers.VKWebAppInit.postMessage({}); }
+			else if (window.parent && window.parent !== window) { window.parent.postMessage({ handler: 'VKWebAppInit', params: {}, type: 'vk-connect' }, '*'); }
+		} catch (e) {}
+	};
+	var startVk = function () {
+		var b = window.vkBridge;
+		if (!b || !b.send) { vkInitRaw(); remoteReady(null, null); return; }
+		if (!vkInitSent) { vkInitSent = true; safe(function () { return b.send('VKWebAppInit'); }); }
+		var set = function (text) {
+			if (unescape(encodeURIComponent(text)).length > 4096) { return false; }
+			return b.send('VKWebAppStorageSet', { key: SAVE_KEY, value: text });
+		};
+		try {
+			b.send('VKWebAppStorageGet', { keys: [SAVE_KEY] }).then(function (r) {
+				var k = r && r.keys && r.keys[0];
+				remoteReady(k && k.key === SAVE_KEY ? k.value : null, set);
+			}, function () { remoteReady(null, null); });
+		} catch (e) { remoteReady(null, null); }
+	};
+	var VK_BRIDGE = '@vkontakte/vk-bridge@3.0.2/dist/browser.min.js';
+	// скрипт площадки может зависнуть, а не упасть с ошибкой (медленная сеть, замедление):
+	// сигнал готовности не ждёт его дольше 2,5 с — без него VK игру не покажет
+	if (inTg) {
+		load('https://telegram.org/js/telegram-web-app.js', startTg, startTg);
+		setTimeout(tgSignal, 2500);
+	} else if (inVk) {
+		load('https://cdn.jsdelivr.net/npm/' + VK_BRIDGE, startVk, function () {
+			load('https://unpkg.com/' + VK_BRIDGE, startVk, startVk);
+		});
+		setTimeout(vkInitRaw, 2500);
+	} else {
+		load('https://st.max.ru/js/max-web-app.js', function () { window.__maxBridge(); }, function () {
+			window.__maxBridgeFailed = true;
+			remoteReady(null, null);
+		});
+		if (window.WebApp) { window.__maxBridge(); }
+	}
+	// обычный браузер (Android): по первому касанию — полный экран и горизонталь
+	var tryFullscreen = function () {
+		if (inMax || inTg || inVk || window.WebApp && window.WebApp.initData) { window.removeEventListener('touchend', tryFullscreen, true); return; }
+		var el = document.documentElement;
+		if (!document.fullscreenEnabled || document.fullscreenElement || !el.requestFullscreen) { return; }
+		el.requestFullscreen({ navigationUI: 'hide' }).then(function () {
+			window.removeEventListener('touchend', tryFullscreen, true);
+			if (screen.orientation && screen.orientation.lock) { screen.orientation.lock('landscape').catch(function () {}); }
+		}).catch(function () {});
+	};
+	window.addEventListener('touchend', tryFullscreen, true);
+	// Экран запуска игры (владелец 03.12.2026: «по началу игра виснет у многих»). Движок убирает свой экран
+	// загрузки, как только запустился, а игре ещё нужно построить карту и собрать программы видеокарты — на
+	// телефоне это десятки секунд одним-двумя долгими кадрами, и раньше всё это время был пустой или замерший
+	// экран. Теперь под экраном загрузки движка лежит такой же (#td-boot): картинка, надпись, полоска и
+	// крутящееся кольцо — анимация CSS идёт и тогда, когда процессор занят. Держится, пока игра не скажет
+	// «готово» (window.__tdBootDone, scripts/boot_splash.gd); полоску двигает window.__tdBoot(0..1).
+	var tdBoot = null, tdBar = null;
+	var showBoot = function () {
+		if (tdBoot || !document.body) { return; }
+		tdBoot = document.createElement('div');
+		tdBoot.id = 'td-boot';
+		var lbl = document.createElement('div');
+		lbl.className = 'td-lbl';
+		lbl.textContent = document.documentElement.lang === 'en' ? 'Preparing the battlefield…' : 'Готовим поле боя…';
+		var bar = document.createElement('div');
+		bar.className = 'td-bar';
+		tdBar = document.createElement('i');
+		bar.appendChild(tdBar);
+		tdBoot.appendChild(lbl);
+		tdBoot.appendChild(bar);
+		document.body.appendChild(tdBoot);
+	};
+	// запасной выход: игра запустилась, но 2 минуты не двигает полоску и не говорит «готово» (ошибка) — экран
+	// всё равно уходит. Отсчёт — от запуска движка и от каждого шага полоски, не от начала скачивания
+	var tdTimer = 0;
+	window.__tdBootArm = function () {
+		clearTimeout(tdTimer);
+		tdTimer = setTimeout(function () { window.__tdBootDone(); }, 120000);
+	};
+	window.__tdBoot = function (k) {
+		if (tdBar) { tdBar.style.width = Math.round(Math.max(0, Math.min(1, +k || 0)) * 100) + '%'; }
+		if (tdBoot) { window.__tdBootArm(); }
+	};
+	window.__tdBootDone = function () {
+		clearTimeout(tdTimer);
+		if (!tdBoot) { return; }
+		var b = tdBoot;
+		tdBoot = null;
+		b.style.pointerEvents = 'none';   // пока гаснет, касания уже идут в игру
+		b.style.opacity = '0';
+		setTimeout(function () { if (b.parentNode) { b.parentNode.removeChild(b); } }, 400);
+	};
+	document.addEventListener('DOMContentLoaded', showBoot);
+	// счётчик кадров для проверки на телефоне: адрес с ?fps
+	if (/[?&]fps(=|&|$)/.test(location.search)) {
+		window.__fpsLog = [];
+		document.addEventListener('DOMContentLoaded', function () {
+			var el = document.createElement('div');
+			el.style.cssText = 'position:fixed;left:4px;bottom:4px;z-index:20;font:12px monospace;color:#fff;background:rgba(0,0,0,0.6);padding:2px 6px;pointer-events:none';
+			document.body.appendChild(el);
+			var last = performance.now(), n = 0, worst = 0, t0 = last;
+			var tick = function (now) {
+				var d = now - last; last = now; n++; if (d > worst) { worst = d; }
+				if (now - t0 >= 1000) {
+					var fps = Math.round(n * 1000 / (now - t0));
+					el.textContent = fps + ' fps, max ' + Math.round(worst) + ' ms';
+					window.__fpsLog.push([fps, Math.round(worst)]);
+					n = 0; worst = 0; t0 = now;
+				}
+				requestAnimationFrame(tick);
+			};
+			requestAnimationFrame(tick);
+		});
+	}
+})();
+</script>
+<style>
+/* Кольцо под надписью экрана загрузки: крутится средствами CSS (на отдельном потоке браузера), поэтому
+   не замирает и тогда, когда процессор занят запуском движка, — видно, что игра не зависла. */
+#status-percent::after { content: ''; display: block; width: 26px; height: 26px; margin: 10px auto 0;
+	border: 3px solid rgba(255, 233, 184, 0.25); border-top-color: #f2c35a; border-radius: 50%;
+	animation: td-spin 0.9s linear infinite; }
+@keyframes td-spin { to { transform: rotate(360deg); } }
+#status-percent { position: absolute; left: 0; right: 0; bottom: calc(10% + 16px); text-align: center; color: #fff; font: 600 17px/1.3 -apple-system, system-ui, Roboto, 'Segoe UI', sans-serif; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85); pointer-events: none; }
+</style>
+<script>
+(function () {
+	// Докачка пакетов игры (tdRestPack, tdPacks2; tools/patch_rest_pack.py): сначала музыка, потом враги
+	// со 2-го этапа и земли других глав. Качаем, как только движок запустился, кладём в его файловую
+	// систему; игра ждёт state === 'ready' (scripts/web_pack.gd).
+	var ymMark = function (stage) {
+		try {
+			var p = {};
+			p[window.__platform || 'web'] = stage;
+			if (window.ym) { window.ym(114676614, 'params', {act: p}); }
+		} catch (e) {}
+	};
+	var makePack = function (name, file, after) {
+		var pack = {state: 'idle', got: 0, total: 0, tries: 0, path: '/tmp/' + file};
+		pack.start = function () {
+			if (pack.state === 'loading' || pack.state === 'ready') { return pack.state; }
+			pack.state = 'loading';
+			pack.got = 0;
+			pack.tries += 1;
+			var fail = function (e) {
+				pack.state = 'error';
+				pack.error = String(e && e.message || e);
+				ymMark(name + '_err');
+				if (after) { after(); }
+			};
+			try {
+				fetch(file, {cache: 'no-cache'}).then(function (r) {
+					if (!r.ok) { throw new Error('http ' + r.status); }
+					pack.total = parseInt(r.headers.get('content-length') || '0', 10) || 0;
+					if (!r.body || !r.body.getReader) {
+						return r.arrayBuffer();
+					}
+					var reader = r.body.getReader(), parts = [];
+					var pump = function () {
+						return reader.read().then(function (x) {
+							if (x.done) {
+								var all = new Uint8Array(pack.got), at = 0;
+								for (var i = 0; i < parts.length; i++) { all.set(parts[i], at); at += parts[i].length; }
+								parts = null;
+								return all.buffer;
+							}
+							parts.push(x.value);
+							pack.got += x.value.length;
+							return pump();
+						});
+					};
+					return pump();
+				}).then(function (buf) {
+					if (!window.__tdEngine || !window.__tdEngine.copyToFS) { throw new Error('no engine'); }
+					window.__tdEngine.copyToFS(pack.path, buf);
+					pack.got = pack.total = buf.byteLength;
+					pack.state = 'ready';
+					ymMark(name + '_ok');
+					if (after) { after(); }
+				}).catch(fail);
+			} catch (e) { fail(e); }
+			return pack.state;
+		};
+		return pack;
+	};
+	var rest = window.__tdRest = makePack('rest', 'index.rest.pck', null);
+	// второй пакет — сразу за музыкой (и при её ошибке тоже); игра может начать его и раньше (WebPack.ensure)
+	window.__tdMusic = makePack('music', 'index.music.pck', function () { rest.start(); });
+	// начинаем, когда движок запустился: экран загрузки движка (#status) спрятан или удалён
+	var seen = false;
+	var poll = setInterval(function () {
+		var st = document.getElementById('status');
+		seen = seen || !!st || document.readyState !== 'loading';
+		if (seen && (!st || getComputedStyle(st).display === 'none')) {
+			clearInterval(poll);
+			if (window.__tdEngine) { window.__tdMusic.start(); }
+		}
+	}, 300);
+})();
+</script>
+<style>
+/* Поэтапный экран загрузки (tdStages, tools/patch_load_stages.py): надпись этапа, своя полоса, точки. */
+#status-percent, #td-boot .td-lbl, #td-boot .td-bar { display: none !important; }
+#status-progress { visibility: hidden !important; }
+#td-stages { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; pointer-events: none;
+	padding: 70px 0 calc(7% + 6px); text-align: center; transition: opacity 0.35s;
+	background: linear-gradient(to top, rgba(12, 7, 12, 0.72), rgba(12, 7, 12, 0.42) 60%, rgba(12, 7, 12, 0));
+	font: 600 18px/1.3 -apple-system, system-ui, Roboto, 'Segoe UI', sans-serif; color: #ffe9b8;
+	text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95), 0 0 12px rgba(0, 0, 0, 0.6); }
+#td-stages .ts-cap { display: inline-flex; align-items: center; gap: 10px; min-height: 26px; }
+#td-stages .ts-cap.ts-new { animation: ts-in 0.35s ease-out; }
+#td-stages .ts-ring { width: 18px; height: 18px; border-radius: 50%; flex: none;
+	border: 3px solid rgba(255, 233, 184, 0.25); border-top-color: #f2c35a; animation: td-spin 0.9s linear infinite; }
+#td-stages .ts-bar { width: min(60%, 420px); height: 9px; margin: 10px auto 0; border-radius: 6px; overflow: hidden;
+	background: rgba(10, 6, 10, 0.72); border: 1px solid #c9a24a; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.6); }
+#td-stages .ts-bar i { display: block; height: 100%; width: 0; transition: width 0.25s linear;
+	background: linear-gradient(#ffe08a, #e2a93a); }
+#td-stages .ts-dots { margin-top: 9px; display: flex; justify-content: center; gap: 7px; }
+#td-stages .ts-dots b { width: 7px; height: 7px; border-radius: 50%; background: rgba(255, 233, 184, 0.28); transition: background 0.3s; }
+#td-stages .ts-dots b.on { background: #f2c35a; }
+@keyframes ts-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes td-spin { to { transform: rotate(360deg); } }
+</style>
+<script>
+(function () {
+	// Поэтапный экран загрузки (tdStages, tools/patch_load_stages.py). Этапы идут только вперёд.
+	var STAGES = [
+		{ru: 'Собираем армию', en: 'Rallying the army'},
+		{ru: 'Куём мечи и стрелы', en: 'Forging swords and arrows'},
+		{ru: 'Укрепляем стены', en: 'Fortifying the walls'},
+		{ru: 'Поднимаем башни', en: 'Raising the towers'},
+		{ru: 'Разжигаем факелы', en: 'Lighting the torches'},
+		{ru: 'Разведчики уходят в дозор', en: 'Sending out the scouts'},
+		{ru: 'Орда на подходе!', en: 'The horde is coming!'}
+	];
+	// границы этапов скачивания по полоске движка: первую половину даёт движок (сжат, скачивается быстро)
+	var DL = [0, 0.5, 0.67, 0.84, 1];
+	var root = null, cap = null, txt = null, fill = null, dots = [], stage = -1, done = false;
+	var bootK = -1, engineAt = 0, statusSeen = false;
+	var en = function () { return document.documentElement.lang === 'en'; };
+	var build = function () {
+		if (root || done || !document.body) { return; }
+		root = document.createElement('div');
+		root.id = 'td-stages';
+		cap = document.createElement('div');
+		cap.className = 'ts-cap';
+		var ring = document.createElement('span');
+		ring.className = 'ts-ring';
+		txt = document.createElement('span');
+		cap.appendChild(ring);
+		cap.appendChild(txt);
+		var bar = document.createElement('div');
+		bar.className = 'ts-bar';
+		fill = document.createElement('i');
+		bar.appendChild(fill);
+		var row = document.createElement('div');
+		row.className = 'ts-dots';
+		for (var i = 0; i < STAGES.length; i++) { var d = document.createElement('b'); row.appendChild(d); dots.push(d); }
+		root.appendChild(cap);
+		root.appendChild(bar);
+		root.appendChild(row);
+		document.body.appendChild(root);
+	};
+	var show = function (s, k) {
+		if (!root) { return; }
+		if (s !== stage) {
+			stage = s;
+			txt.textContent = STAGES[s][en() ? 'en' : 'ru'];
+			cap.classList.remove('ts-new');
+			void cap.offsetWidth;
+			cap.classList.add('ts-new');
+			fill.style.transition = 'none';
+			fill.style.width = '0%';
+			void fill.offsetWidth;
+			fill.style.transition = '';
+			for (var i = 0; i < dots.length; i++) { dots[i].className = i <= s ? 'on' : ''; }
+		}
+		fill.style.width = Math.round(Math.max(0, Math.min(1, k)) * 100) + '%';
+	};
+	var finish = function () {
+		done = true;
+		if (!root) { return; }
+		var r = root;
+		root = null;
+		r.style.opacity = '0';
+		setTimeout(function () { if (r.parentNode) { r.parentNode.removeChild(r); } }, 400);
+	};
+	var tick = function () {
+		if (done) { return; }
+		build();
+		if (!root) { return; }
+		var st = document.getElementById('status'), bar = document.getElementById('status-progress');
+		var note = document.getElementById('status-notice');
+		if (note && getComputedStyle(note).display !== 'none' && (note.textContent || '').length > 0) { finish(); return; }
+		statusSeen = statusSeen || !!st || document.readyState !== 'loading';
+		var engineUp = statusSeen && (!st || getComputedStyle(st).display === 'none');
+		var s = Math.max(stage, 0), k = 0;
+		if (!engineUp) {
+			var p = bar && bar.position >= 0 ? bar.position : 0;
+			for (s = 0; s < 3 && p >= DL[s + 1]; s++) {}
+			k = (p - DL[s]) / (DL[s + 1] - DL[s]);
+		} else if (bootK < 0.06) {
+			// движок запускается: хода не видно — полоса растёт по времени и замирает у конца
+			if (!engineAt) { engineAt = Date.now(); }
+			s = 4;
+			k = 0.95 * (1 - Math.exp(-(Date.now() - engineAt) / 2500));
+		} else if (bootK < 0.6) {
+			s = 5;
+			k = (bootK - 0.06) / 0.54;
+		} else {
+			s = 6;
+			k = (bootK - 0.6) / 0.4;
+		}
+		if (s < stage) { s = stage; k = 1; }
+		show(s, k);
+	};
+	var oldBoot = window.__tdBoot, oldDone = window.__tdBootDone;
+	window.__tdBoot = function (k) {
+		bootK = Math.max(bootK, +k || 0);
+		if (oldBoot) { oldBoot(k); }
+		tick();
+	};
+	window.__tdBootDone = function () {
+		if (oldDone) { oldDone(); }
+		finish();
+	};
+	document.addEventListener('DOMContentLoaded', tick);
+	var timer = setInterval(function () { if (done) { clearInterval(timer); } else { tick(); } }, 150);
+})();
+</script>
+<style>
+/* tdCoverPos (tools/patch_cover_pos.py): на широком вертикальном экране (планшет) — название обложки целиком */
+@media (orientation: portrait) {
+	#td-boot, #status { background-position: center 25% !important; }
+}
+</style>
+<script>
+(function () {
+	// Экран загрузки: над полоской движка — проценты скачивания, а когда всё скачано и движок
+	// запускается (на телефоне это ещё несколько секунд) — «Запускаем игру…», чтобы было видно,
+	// что загрузка идёт, а не зависла. Полоску и экран загрузки ведёт сам движок; тут только подпись.
+	var seen = false, label = null;
+	var timer = setInterval(function () {
+		var status = document.getElementById('status'), bar = document.getElementById('status-progress');
+		if (!status || !bar) { if (seen) { clearInterval(timer); } return; }
+		seen = true;
+		if (!label) { label = document.createElement('div'); label.id = 'status-percent'; status.appendChild(label); }
+		var en = document.documentElement.lang === 'en', text = '';
+		// движок не всегда сообщает ровно 100 % — с 99 % уже пишем, что игра запускается
+		if (bar.position >= 0 && bar.position < 0.99) { text = (en ? 'Loading ' : 'Загрузка ') + Math.floor(bar.position * 100) + '%'; }
+		else if (bar.position >= 0.99) { text = en ? 'Starting the game…' : 'Запускаем игру…'; }
+		label.textContent = text;
+		label.style.display = text && getComputedStyle(bar).display !== 'none' ? 'block' : 'none';
+	}, 200);
+})();
+</script>
+<script>
+(function () {
+	// Счётчик посещений веб-версии: Яндекс Метрика, счётчик 114676614.
+	// Площадку узнаём по данным запуска: Telegram кладёт их в хеш адреса (#tgWebAppData=),
+	// MAX тоже в хеш (#WebAppData=), VK передаёт параметры vk_ в адресе. ?src=имя задаёт площадку вручную.
+	// В Метрику уходит адрес страницы без хеша и параметров: в них данные профиля игрока.
+	var counterId = 114676614, gameId = 'fortress-defense';
+	var launchHash = location.hash || '', launchQuery = location.search || '', platform = 'web';
+	if (launchHash.indexOf('tgWebAppData=') >= 0 || launchHash.indexOf('tgWebAppPlatform=') >= 0) { platform = 'telegram'; }
+	else if (launchHash.indexOf('WebAppData=') >= 0) { platform = 'max'; }
+	else if (launchQuery.indexOf('vk_app_id=') >= 0 || launchQuery.indexOf('vk_platform=') >= 0) { platform = 'vk'; }
+	else if (window.WebViewHandler || (document.referrer || '').indexOf('max.ru') >= 0) { platform = 'max'; }
+	var forced = launchQuery.match(/[?&]src=([a-z0-9_-]{1,20})/i);
+	if (forced) { platform = forced[1].toLowerCase(); }
+	window.__platform = platform;
+	(function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};m[i].l=1*new Date();for (var j = 0; j < document.scripts.length; j++) {if (document.scripts[j].src === r) { return; }}k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window, document, 'script', 'https://mc.yandex.ru/metrika/tag.js?id=' + counterId, 'ym');
+	window.ym(counterId, 'init', {ssr: true, clickmap: false, trackLinks: false, accurateTrackBounce: true, webvisor: false, url: location.origin + location.pathname, referrer: document.referrer, params: {platform: platform, game: gameId}});
+	// Рекламная метка: ссылка t.me/FortressDefenseBot?startapp=<метка> — Telegram передаёт метку игре в адресе
+	// (tgWebAppStartParam) и в данных запуска (start_param). Параметр визита ad → метка → стадия: visit (зашёл
+	// по ссылке), loaded и active (как ниже), min1/min3/min10 (минуты игры при открытом окне), return (тот же
+	// игрок открыл игру в другой день; первую метку помним на телефоне, td_ad). Отчёт: tools/ads_report.py.
+	var ad = '', adStart = '', adFirst = '', adDay = '', today = new Date().toISOString().slice(0, 10);
+	try {
+		adStart = ((launchQuery + '&' + launchHash).match(/[?&#]tgWebAppStartParam=([^&#]*)/) || [])[1] || '';
+		var tgData = (launchHash.match(/tgWebAppData=([^&]*)/) || [])[1] || '';
+		if (!adStart && !tgData) {
+			var tgInit = JSON.parse(sessionStorage.getItem('__telegram__initParams') || '{}');
+			adStart = tgInit.tgWebAppStartParam || '';
+			tgData = tgInit.tgWebAppData || '';
+		}
+		if (!adStart && tgData) { adStart = (decodeURIComponent(tgData).match(/(?:^|&)start_param=([^&]*)/) || [])[1] || ''; }
+		adStart = decodeURIComponent(adStart).toLowerCase();
+	} catch (e) { adStart = ''; }
+	if (!/^[a-z0-9_-]{1,32}$/.test(adStart)) { adStart = ''; }
+	try {
+		adFirst = localStorage.getItem('td_ad') || '';
+		adDay = localStorage.getItem('td_ad_day') || '';
+		if (adStart && !adFirst) { localStorage.setItem('td_ad', adStart); localStorage.setItem('td_ad_day', today); }
+	} catch (e) {}
+	var adSent = {};
+	var adMark = function (stage) {
+		if (!ad || adSent[stage]) { return; }
+		adSent[stage] = 1;
+		var q = {};
+		q[ad] = stage;
+		window.ym(counterId, 'params', {ad: q});
+	};
+	if (adStart) { ad = adStart; adMark('visit'); }
+	else if (adFirst && adDay && adDay !== today && /^[a-z0-9_-]{1,32}$/.test(adFirst)) {
+		// повторный заход в другой день: только return, чтобы воронка первых заходов не смешивалась
+		var back = {};
+		back[adFirst] = 'return';
+		window.ym(counterId, 'params', {ad: back});
+	}
+	// время считаем по часам, а не по числу срабатываний: пока движок занят (компиляция шейдеров), таймер
+	// пропускает срабатывания; скачок больше 15 с (телефон спал, окно было свёрнуто) не засчитываем целиком
+	var playMs = 0, clock = 0, lastTick = 0;
+	var startClock = function () {
+		if (!ad || clock) { return; }
+		lastTick = Date.now();
+		clock = setInterval(function () {
+			var now = Date.now(), dt = Math.min(Math.max(now - lastTick, 0), 15000);
+			lastTick = now;
+			if (document.visibilityState !== 'visible') { return; }
+			playMs += dt;
+			if (playMs >= 60000) { adMark('min1'); }
+			if (playMs >= 180000) { adMark('min3'); }
+			if (playMs >= 600000) { adMark('min10'); clearInterval(clock); }
+		}, 5000);
+	};
+	// Посетители и игроки. Посетитель — сам визит (выше). Дальше параметр визита act → площадка →
+	// стадия: loaded — игра загрузилась и видна (Godot убрал экран загрузки #status); active —
+	// игрок начал играть: 3 касания или щелчка по игре после загрузки. Пассивные = посетители
+	// без active. Отправляется только площадка и стадия, никаких данных игрока.
+	var sent = {}, seen = false, loadedAt = 0, taps = 0;
+	var mark = function (stage) {
+		if (sent[stage]) { return; }
+		sent[stage] = 1;
+		var p = {};
+		p[platform] = stage;
+		window.ym(counterId, 'params', {act: p});
+		adMark(stage);
+	};
+	var poll = setInterval(function () {
+		var s = document.getElementById('status');
+		seen = seen || !!s;
+		if (seen && (!s || getComputedStyle(s).display === 'none') && !document.getElementById('td-boot')) { clearInterval(poll); loadedAt = Date.now(); mark('loaded'); startClock(); }
+	}, 400);
+	// экран загрузки есть в странице к DOMContentLoaded, а убирается движком позже — так повторный
+	// заход из кеша, где игра стартует быстрее первой проверки, тоже засчитывается
+	document.addEventListener('DOMContentLoaded', function () { seen = seen || !!document.getElementById('status'); });
+	var tap = function () {
+		if (!loadedAt) { return; }
+		taps++;
+		if (taps >= 3) { mark('active'); window.removeEventListener('pointerdown', tap, true); }
+	};
+	window.addEventListener('pointerdown', tap, true);
+	// Активные и пассивные по настоящей игре, а не по касаниям. Игра при каждом сохранении зовёт
+	// window.__save.put (тексты сохранения), а при запуске один раз читает его через local(). Сравниваем
+	// с тем, с чего игрок начал этот заход, и шлём стадии в act (все игроки) и ad (заход по рекламе):
+	// tutorial — прошёл обучение, battle — довёл настоящий бой до конца (победа или поражение),
+	// win — победил, win3 — набралось 3+ победы. Пассивный = загрузил, но без battle; активный = battle.
+	var tdProgress = {base: null};
+	var saveInfo = function (text) {
+		try {
+			var d = JSON.parse(text || 'null');
+			if (!d || typeof d !== 'object') { return null; }
+			var st = d.stats || {};
+			return {tut: !!d.tutorial_done, wins: +st.wins || 0, losses: +st.losses || 0, rev: +d.rev || 0};
+		} catch (e) { return null; }
+	};
+	var progressHook = function () {
+		var s = window.__save;
+		if (!s || s.__tdHooked) { return !!s; }
+		s.__tdHooked = true;
+		var none = {tut: false, wins: 0, losses: 0, rev: 0};
+		try { tdProgress.base = saveInfo(localStorage.getItem('fortress_defense_save')) || none; } catch (e) { tdProgress.base = none; }
+		var origLocal = s.local, origPut = s.put;
+		s.local = function () {
+			var t = origLocal.apply(this, arguments);
+			var a = saveInfo(t), b = saveInfo(this.max);
+			tdProgress.base = a && b ? (b.rev > a.rev ? b : a) : (a || b || none);
+			return t;
+		};
+		s.put = function (text) {
+			var r = origPut.apply(this, arguments);
+			var now = saveInfo(text), base = tdProgress.base;
+			if (now && base) {
+				if (now.tut && !base.tut) { mark('tutorial'); }
+				if (now.wins + now.losses > base.wins + base.losses) { mark('battle'); }
+				if (now.wins > base.wins) { mark('win'); }
+				if (now.wins >= 3 && base.wins < 3) { mark('win3'); }
+			}
+			return r;
+		};
+		return true;
+	};
+	if (!progressHook()) { document.addEventListener('DOMContentLoaded', progressHook); }
+	// Шаги загрузки (tdBootSteps, 04.12.2026): visit, dl25, dl50, dl100, engine, loaded, ошибки до загрузки;
+	// bt → шаг → секунды от открытия страницы (корзины), bt → mem → память устройства. tools/patch_boot_steps.py
+	try {
+		(function () {
+			var stepDone = {}, timed = {}, ready = false, statusSeen = false;
+			var bucket = function () {
+				var s = performance.now() / 1000;
+				return s < 10 ? '00-10s' : s < 20 ? '10-20s' : s < 40 ? '20-40s' : s < 60 ? '40-60s' : s < 90 ? '60-90s' : s < 180 ? '90-180s' : '180s+';
+			};
+			var when = function (name) {
+				if (timed[name]) { return; }
+				timed[name] = 1;
+				var b = {};
+				b[name] = bucket();
+				window.ym(counterId, 'params', {bt: b});
+			};
+			var step = function (name, withTime) {
+				if (stepDone[name]) { return; }
+				stepDone[name] = 1;
+				mark(name);
+				if (withTime) { when(name); }
+			};
+			step('visit');
+			window.ym(counterId, 'params', {bt: {mem: String(navigator.deviceMemory || 'na')}});
+			var shown = function (el) { return !!el && getComputedStyle(el).display !== 'none'; };
+			var check = function () {
+				var st = document.getElementById('status'), bar = document.getElementById('status-progress');
+				var note = document.getElementById('status-notice');
+				if (bar && bar.position >= 0.25) { step('dl25'); }
+				if (bar && bar.position >= 0.5) { step('dl50', true); }
+				if (bar && bar.position >= 0.99) { step('dl100', true); }
+				if (shown(note) && (note.textContent || '').length > 0) { step('err_notice'); }
+				// экран загрузки движка либо прячется, либо удаляется (страница удаляет его при раскладке)
+				statusSeen = statusSeen || !!st || document.readyState !== 'loading';
+				if (statusSeen && (!st || !shown(st)) && !stepDone.err_notice) {
+					step('dl25'); step('dl50', true); step('dl100', true); step('engine', true);
+					if (!document.getElementById('td-boot')) { ready = true; when('loaded'); }
+				}
+				return ready || !!stepDone.err_notice;
+			};
+			var started = Date.now();
+			var bootPoll = setInterval(function () {
+				if (check() || Date.now() - started > 600000) { clearInterval(bootPoll); }
+			}, 500);
+			window.addEventListener('webglcontextlost', function () { if (!ready) { step('err_lost'); } }, true);
+			window.addEventListener('error', function (e) {
+				if (!ready && /index[.](js|wasm)/.test((e && e.filename) || '')) { step('err_js'); }
+			});
+			window.addEventListener('unhandledrejection', function () { if (!ready) { step('err_rej'); } });
+		})();
+	} catch (e) {}
+})();
+</script>
+	</head>
+	<body>
+		<canvas id="canvas">
+			Your browser does not support the canvas tag.
+		</canvas>
+
+		<noscript>
+			Your browser does not support JavaScript.
+		</noscript>
+
+		<div id="status">
+			<img id="status-splash" class="show-image--true fullsize--true use-filter--true" src="index.splash.webp" alt="">
+			<progress id="status-progress"></progress>
+			<div id="status-notice"></div>
+		</div>
+
+		<script src="index.js"></script>
+		<script>
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":14090108,"index.wasm":24159911},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_THREADS_ENABLED = false;
+const engine = new Engine(GODOT_CONFIG); window.__tdEngine = engine;   // докачка второго пакета (tools/web_split.py)
+
+(function () {
+	const statusOverlay = document.getElementById('status');
+	const statusProgress = document.getElementById('status-progress');
+	const statusNotice = document.getElementById('status-notice');
+
+	let initializing = true;
+	let statusMode = '';
+
+	function setStatusMode(mode) {
+		if (statusMode === mode || !initializing) {
+			return;
+		}
+		if (mode === 'hidden') {
+			statusOverlay.remove();
+			initializing = false;
+			return;
+		}
+		statusOverlay.style.visibility = 'visible';
+		statusProgress.style.display = mode === 'progress' ? 'block' : 'none';
+		statusNotice.style.display = mode === 'notice' ? 'block' : 'none';
+		statusMode = mode;
+	}
+
+	function setStatusNotice(text) {
+		while (statusNotice.lastChild) {
+			statusNotice.removeChild(statusNotice.lastChild);
+		}
+		const lines = text.split('\n');
+		lines.forEach((line) => {
+			statusNotice.appendChild(document.createTextNode(line));
+			statusNotice.appendChild(document.createElement('br'));
+		});
+	}
+
+	function displayFailureNotice(err) {
+		console.error(err);
+		if (err instanceof Error) {
+			setStatusNotice(err.message);
+		} else if (typeof err === 'string') {
+			setStatusNotice(err);
+		} else {
+			setStatusNotice('An unknown error occurred.');
+		}
+		setStatusMode('notice');
+		initializing = false;
+	}
+
+	const missing = Engine.getMissingFeatures({
+		threads: GODOT_THREADS_ENABLED,
+	});
+
+	if (missing.length !== 0) {
+		if (GODOT_CONFIG['serviceWorker'] && GODOT_CONFIG['ensureCrossOriginIsolationHeaders'] && 'serviceWorker' in navigator) {
+			let serviceWorkerRegistrationPromise;
+			try {
+				serviceWorkerRegistrationPromise = navigator.serviceWorker.getRegistration();
+			} catch (err) {
+				serviceWorkerRegistrationPromise = Promise.reject(new Error('Service worker registration failed.'));
+			}
+			// There's a chance that installing the service worker would fix the issue
+			Promise.race([
+				serviceWorkerRegistrationPromise.then((registration) => {
+					if (registration != null) {
+						return Promise.reject(new Error('Service worker already exists.'));
+					}
+					return registration;
+				}).then(() => engine.installServiceWorker()),
+				// For some reason, `getRegistration()` can stall
+				new Promise((resolve) => {
+					setTimeout(() => resolve(), 2000);
+				}),
+			]).then(() => {
+				// Reload if there was no error.
+				window.location.reload();
+			}).catch((err) => {
+				console.error('Error while registering service worker:', err);
+			});
+		} else {
+			// Display the message as usual
+			const missingMsg = 'Error\nThe following features required to run Godot projects on the Web are missing:\n';
+			displayFailureNotice(missingMsg + missing.join('\n'));
+		}
+	} else {
+		setStatusMode('progress');
+		engine.startGame({
+			'onProgress': function (current, total) {
+				if (current > 0 && total > 0) {
+					statusProgress.value = current;
+					statusProgress.max = total;
+				} else {
+					statusProgress.removeAttribute('value');
+					statusProgress.removeAttribute('max');
+				}
+			},
+		}).then(() => {
+			setStatusMode('hidden');
+		}, displayFailureNotice);
+	}
+}());
+		</script>
+	</body>
+</html>
+
